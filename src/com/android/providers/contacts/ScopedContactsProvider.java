@@ -3,6 +3,11 @@ package com.android.providers.contacts;
 import android.Manifest;
 import android.annotation.Nullable;
 import android.content.ContentProvider;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.OperationApplicationException;
 import android.content.IContentProvider;
 import android.content.pm.GosPackageState;
 import android.content.pm.GosPackageStateFlag;
@@ -23,12 +28,15 @@ import android.util.LongArray;
 
 import com.android.internal.app.RedirectedContentProvider;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
 
 import libcore.util.EmptyArray;
 
+import static android.ext.cscopes.ContactScope.TYPE_ALL_EMAILS;
+import static android.ext.cscopes.ContactScope.TYPE_ALL_NUMBERS;
 import static android.ext.cscopes.ContactScope.TYPE_CONTACT;
 import static android.ext.cscopes.ContactScope.TYPE_EMAIL;
 import static android.ext.cscopes.ContactScope.TYPE_GROUP;
@@ -357,9 +365,36 @@ public class ScopedContactsProvider extends RedirectedContentProvider {
         addAll(ids,
                 getGroupsContactIds(css),
                 getDataTableContactIds(css),
+                getAllKindsContactIds(css),
                 css.getIds(TYPE_CONTACT)
         );
         return ids;
+    }
+
+    /**
+     * GraphiumOS: MIME types of data kinds that are shared for all contacts (TYPE_ALL_NUMBERS,
+     * TYPE_ALL_EMAILS).
+     */
+    private static String[] getAllKindsMimeTypes(ContactScopesStorage css) {
+        var res = new ArrayList<String>(2);
+        if (css.getIds(TYPE_ALL_NUMBERS).length != 0) {
+            res.add(ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+        }
+        if (css.getIds(TYPE_ALL_EMAILS).length != 0) {
+            res.add(ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE);
+        }
+        return res.toArray(new String[0]);
+    }
+
+    /** IDs of contacts that have data of a kind that is shared for all contacts. */
+    private long[] getAllKindsContactIds(ContactScopesStorage css) {
+        String[] mimes = getAllKindsMimeTypes(css);
+        if (mimes.length == 0) {
+            return EmptyArray.LONG;
+        }
+        var sel = new StringBuilder(ContactsContract.Data.MIMETYPE);
+        appendSelectionList(mimes, sel);
+        return queryContactIdsFromDataTable(sel.toString());
     }
 
     private void getContactsViewSelection(ContactScopesStorage css, StringBuilder b) {
@@ -450,6 +485,22 @@ public class ScopedContactsProvider extends RedirectedContentProvider {
 
             b.append(')');
         }
+        String[] allKindsMimes = getAllKindsMimeTypes(css);
+        if (allKindsMimes.length != 0) {
+            // the shared data kind of all contacts, and the names of those contacts
+            b.append(" OR (");
+            b.append(mimeTypeColumn);
+            appendSelectionList(allKindsMimes, b);
+            b.append(") OR (");
+            b.append(contactIdColumn);
+            appendSelectionList(getAllKindsContactIds(css), b);
+            b.append(" AND ");
+            b.append(mimeTypeColumn);
+            appendSelectionList(new String[] {
+                    ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+            }, b);
+            b.append(')');
+        }
     }
 
     static Uri getUri(Uri base, long id) {
@@ -516,6 +567,155 @@ public class ScopedContactsProvider extends RedirectedContentProvider {
         dst.ensureCapacity(sumSize);
         for (long[] arr : arrs) {
             dst.addAll(arr);
+        }
+    }
+
+    // ---- GraphiumOS: creating contacts from apps that have Contact Scopes enabled ----
+    //
+    // The app can create new local contacts: a raw contact, and then name, phone number, email,
+    // etc. data rows for it, either with separate inserts or with applyBatch() (ContentProvider's
+    // applyBatch() routes inserts through insert()). The new contact is added to the app's scopes.
+    //
+    // Aggregation is disabled for these raw contacts. Otherwise the new raw contact could be
+    // merged into an existing contact (e.g. by using the phone number of someone in the user's
+    // contacts), which would give the app access to that contact.
+    //
+    // Data rows can be added only to raw contacts that the same app created while this provider
+    // process is running. Updates and deletes are still ignored.
+
+    private static final ArraySet<String> INSERTABLE_DATA_MIME_TYPES = new ArraySet<>(new String[] {
+            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+    });
+
+    // package name -> IDs of raw contacts that it created
+    private final android.util.ArrayMap<String, ArraySet<Long>> createdRawContacts =
+            new android.util.ArrayMap<>();
+
+    @Override
+    public Uri insertInner(Uri uri, ContentValues values) {
+        GosPackageState callerPackageState = getCallerGosPackageState();
+        checkAccess(callerPackageState);
+        String pkg = Objects.requireNonNull(getCallingPackage());
+        if (values == null) {
+            return null;
+        }
+        // the caller doesn't have the contacts permissions
+        return Binder.withCleanCallingIdentity(() -> insertForCaller(pkg, uri, values));
+    }
+
+    @Nullable
+    private Uri insertForCaller(String pkg, Uri uri, ContentValues values) {
+        switch (ContactsProvider2.sUriMatcher.match(uri)) {
+            case RAW_CONTACTS: {
+                // a local contact: account and sync columns aren't accepted from scoped apps
+                var v = new ContentValues();
+                v.put(ContactsContract.RawContacts.AGGREGATION_MODE,
+                        ContactsContract.RawContacts.AGGREGATION_MODE_DISABLED);
+                Uri res = provider().insert(ContactsContract.RawContacts.CONTENT_URI, v);
+                if (res != null) {
+                    onRawContactCreated(pkg, ContentUris.parseId(res));
+                }
+                return res;
+            }
+            case DATA: {
+                Long rawContactId = values.getAsLong(ContactsContract.Data.RAW_CONTACT_ID);
+                String mimeType = values.getAsString(ContactsContract.Data.MIMETYPE);
+                if (rawContactId == null || mimeType == null
+                        || !INSERTABLE_DATA_MIME_TYPES.contains(mimeType)
+                        || !isCreatedBy(pkg, rawContactId)) {
+                    if (DEBUG) Log.d(TAG, "refusing data insert from " + pkg + ": " + values);
+                    return null;
+                }
+                return provider().insert(ContactsContract.Data.CONTENT_URI,
+                        sanitizeDataValues(values));
+            }
+            default:
+                return null;
+        }
+    }
+
+    /** Keeps only the data columns, the raw contact ID and the MIME type. */
+    private static ContentValues sanitizeDataValues(ContentValues values) {
+        var res = new ContentValues();
+        for (String key : values.keySet()) {
+            boolean allowed = switch (key) {
+                case ContactsContract.Data.RAW_CONTACT_ID,
+                     ContactsContract.Data.MIMETYPE,
+                     ContactsContract.Data.IS_PRIMARY,
+                     ContactsContract.Data.IS_SUPER_PRIMARY -> true;
+                default -> isDataColumn(key);
+            };
+            if (allowed) {
+                Object v = values.get(key);
+                if (v == null) {
+                    res.putNull(key);
+                } else if (v instanceof Long l) {
+                    res.put(key, l);
+                } else if (v instanceof Integer i) {
+                    res.put(key, i);
+                } else if (v instanceof byte[]) {
+                    // blobs are only used for photos, which aren't accepted
+                    continue;
+                } else {
+                    res.put(key, v.toString());
+                }
+            }
+        }
+        return res;
+    }
+
+    // data1 .. data15
+    private static boolean isDataColumn(String key) {
+        if (!key.startsWith("data")) {
+            return false;
+        }
+        try {
+            int n = Integer.parseInt(key.substring(4));
+            return n >= 1 && n <= 15;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private boolean isCreatedBy(String pkg, long rawContactId) {
+        synchronized (createdRawContacts) {
+            ArraySet<Long> ids = createdRawContacts.get(pkg);
+            return ids != null && ids.contains(rawContactId);
+        }
+    }
+
+    /** Must be called with cleared calling identity. */
+    private void onRawContactCreated(String pkg, long rawContactId) {
+        synchronized (createdRawContacts) {
+            createdRawContacts.computeIfAbsent(pkg, k -> new ArraySet<>()).add(rawContactId);
+        }
+
+        long[] contactIds = queryIds(ContactsContract.RawContacts.CONTENT_URI,
+                new String[] { ContactsContract.RawContacts.CONTACT_ID },
+                BaseColumns._ID + "=" + rawContactId);
+        if (contactIds.length != 1) {
+            Log.w(TAG, "unable to find contact of new raw contact " + rawContactId);
+            return;
+        }
+
+        var user = requireContext().getUser();
+        GosPackageState ps = GosPackageState.get(pkg, user);
+        ContactScopesStorage storage = ContactScopesStorage.deserialize(ps);
+        if (!storage.add(TYPE_CONTACT, contactIds[0])) {
+            // already present, or the list is full
+            Log.w(TAG, "unable to add new contact " + contactIds[0] + " to scopes of " + pkg);
+            return;
+        }
+        if (!ps.createEditor(pkg, user).setContactScopes(storage.serialize()).apply()) {
+            Log.e(TAG, "unable to update Contact Scopes of " + pkg);
         }
     }
 

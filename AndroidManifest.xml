@@ -214,6 +214,16 @@
             android:authorities="com.android.contacts.scoped"
             android:exported="true"/>
 
+        <provider
+            android:name=".ScopedCallLogProvider"
+            android:authorities="call_log.scoped"
+            android:exported="true"/>
+
+        <provider
+            android:name=".CallComposerLocationProviderStub"
+            android:authorities="call_composer_locations.stub"
+            android:exported="true"/>
+
         <service
             android:name=".picker.ContactsPickerJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"

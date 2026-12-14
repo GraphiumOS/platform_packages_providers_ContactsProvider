@@ -15,6 +15,8 @@ import android.provider.ContactsContract;
 
 import java.util.ArrayList;
 
+import static android.ext.cscopes.ContactScope.TYPE_ALL_EMAILS;
+import static android.ext.cscopes.ContactScope.TYPE_ALL_NUMBERS;
 import static android.ext.cscopes.ContactScope.TYPE_CONTACT;
 import static android.ext.cscopes.ContactScope.TYPE_EMAIL;
 import static android.ext.cscopes.ContactScope.TYPE_GROUP;
@@ -100,6 +102,16 @@ class ContactScopesUiHelper {
                             }
                             summary = dataSubtypeName + ": " + cdc.data1;
                         }
+                        break;
+                    }
+                    case TYPE_ALL_NUMBERS: {
+                        title = res.getString(R.string.cscopes_all_numbers);
+                        summary = res.getString(R.string.cscopes_all_numbers_summary);
+                        break;
+                    }
+                    case TYPE_ALL_EMAILS: {
+                        title = res.getString(R.string.cscopes_all_emails);
+                        summary = res.getString(R.string.cscopes_all_emails_summary);
                         break;
                     }
                     default: throw new IllegalStateException();

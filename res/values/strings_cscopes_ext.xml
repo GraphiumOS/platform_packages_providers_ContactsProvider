@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- GraphiumOS Contact Scopes: data kinds shared for all contacts -->
+    <string name="cscopes_all_numbers">All phone numbers</string>
+    <string name="cscopes_all_numbers_summary">Names and phone numbers of all contacts, without their other details</string>
+    <string name="cscopes_all_emails">All email addresses</string>
+    <string name="cscopes_all_emails_summary">Names and email addresses of all contacts, without their other details</string>
+</resources>

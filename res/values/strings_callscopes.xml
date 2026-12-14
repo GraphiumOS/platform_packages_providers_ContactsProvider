@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Call Log Scopes, shown in the list of allowed calls in PermissionController -->
+    <string name="callscopes_unknown_number">Unknown number</string>
+    <string name="callscopes_call_type_incoming">Incoming</string>
+    <string name="callscopes_call_type_outgoing">Outgoing</string>
+    <string name="callscopes_call_type_missed">Missed</string>
+    <string name="callscopes_call_type_voicemail">Voicemail</string>
+    <string name="callscopes_call_type_rejected">Declined</string>
+    <string name="callscopes_call_type_blocked">Blocked</string>
+    <string name="callscopes_call_type_answered_externally">Answered on another device</string>
+    <string name="callscopes_call_type_other">Call</string>
+</resources>
